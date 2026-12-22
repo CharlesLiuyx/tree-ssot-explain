@@ -10,6 +10,8 @@ import { allNodes } from '../core/registry.js';
 import { runtime, lawPulseK } from '../core/state.js';
 import { setNodeEmissive } from './pools.js';
 import { platNodes } from './platform.js';
+import { pulseGhosts } from './ghosts.js';
+import { pulseBubbles } from './gravity.js';
 import { radar } from './strategies-fx.js';
 
 let sets = null, lastK = '';
@@ -19,7 +21,7 @@ function lawNodes(k) {
     leaves: allNodes.filter(n => n.level > 0 && !n.hasChildren),
     coupling: GRAVITY.flatMap(g => [g.na, g.nb]),
     explicit: GHOSTS.flatMap(g => g.targets),
-    govern: [],
+    govern: Object.values(platNodes),
   };
   return sets[k] || [];
 }
@@ -28,31 +30,16 @@ export function updateLawFx(t) {
   const k = lawPulseK();
   if (!k && !lastK) return;
   if (lastK && lastK !== k) { // 换灯/熄灯:上一组一次性复位
-    for (const n of lawNodes(lastK)) if (runtime.hovered !== n) setNodeEmissive(n, .38);
-    if (lastK === 'govern') {
-      for (const m of Object.values(platNodes))
-        if (runtime.hovered !== m.userData.node) m.material.emissiveIntensity = .35;
-      radar.material.opacity = .1;
-    }
+    for (const n of lawNodes(lastK)) if (runtime.hovered !== n) setNodeEmissive(n, n.platform ? .35 : .38);
+    if (lastK === 'govern') radar.material.opacity = .1;
   }
   lastK = k;
   if (!k) return;
   const pulse = .5 + .5 * Math.sin(t * 4.2);
-  const e = .38 + .85 * pulse;
+  const e = k === 'govern' ? .35 + .65 * pulse : .38 + .85 * pulse;
   for (const n of lawNodes(k)) if (runtime.hovered !== n) setNodeEmissive(n, e);
-  if (k === 'coupling') for (const g of GRAVITY) { // 共域气泡跟着亮(updateGravity 每帧重写,此处叠加)
-    if (!g.bubble.visible) continue;
-    g.bubble.material.opacity += .10 * pulse;
-    g.bubbleWire.material.opacity += .30 * pulse;
-  }
-  if (k === 'explicit') for (const g of GHOSTS) { // 收编后的幽灵根与金色实线跟着亮
-    if (!g.wire.visible) continue;
-    g.wire.material.opacity = Math.min(1, g.wire.material.opacity + .3 * pulse);
-    for (const sl of g.solid) sl.material.opacity = Math.min(1, sl.material.opacity + .35 * pulse);
-  }
-  if (k === 'govern') {
-    for (const m of Object.values(platNodes))
-      if (runtime.hovered !== m.userData.node) m.material.emissiveIntensity = .35 + .65 * pulse;
-    radar.material.opacity = .1 + .08 * pulse;
-  }
+  if (k === 'coupling') pulseBubbles(pulse);
+  if (k === 'explicit') pulseGhosts(pulse);
+  if (k === 'govern') radar.material.opacity = .1 + .08 * pulse;
+  return true;
 }

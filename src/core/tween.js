@@ -15,7 +15,7 @@ export function cancelTween(tw) { if (tw) tweens.delete(tw); }
 
 export function stepTweens() {
   const now = performance.now();
-  for (const tw of [...tweens]) {
+  for (const tw of tweens) {
     const k = Math.min(1, (now - tw.t0) / tw.dur);
     tw.update((tw.ease || easeIO)(k));
     if (k >= 1) { tweens.delete(tw); tw.done && tw.done(); }

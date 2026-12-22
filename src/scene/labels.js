@@ -18,8 +18,8 @@ export class Label extends THREE.Object3D {
     el.style.position = 'absolute';
     el.style.userSelect = 'none';
     this._shown = false;   // 当前 display 状态缓存
-    this._tf = '';         // 当前 transform 缓存
-    this._z = '';          // 当前 zIndex 缓存
+    this._x = this._y = NaN; // 用十分之一像素比较,投影未变时免拼字符串
+    this._z = 0;
     this._dist = 0;
     el.style.display = 'none';
     container.appendChild(el);
@@ -52,10 +52,15 @@ export function renderLabels(camera) {
     let show = chainVisible(lab);
     if (show) {
       _v.setFromMatrixPosition(lab.matrixWorld).applyMatrix4(_vp);
-      show = _v.z >= -1 && _v.z <= 1;
+      const x = _v.x * W2 + W2, y = -_v.y * H2 + H2;
+      // 宽松留出半个标签及其阴影,近距离缩放时只更新可能入画的文字。
+      show = _v.z >= -1 && _v.z <= 1 && x > -400 && x < W2 * 2 + 400 && y > -150 && y < H2 * 2 + 150;
       if (show) {
-        const tf = `translate(-50%,-50%) translate(${(_v.x * W2 + W2).toFixed(1)}px,${(-_v.y * H2 + H2).toFixed(1)}px)`;
-        if (tf !== lab._tf) { lab._tf = tf; lab.element.style.transform = tf; }
+        const px = Math.round(x * 10), py = Math.round(y * 10);
+        if (px !== lab._x || py !== lab._y) {
+          lab._x = px; lab._y = py;
+          lab.element.style.transform = `translate(-50%,-50%) translate(${px / 10}px,${py / 10}px)`;
+        }
         lab._dist = _v.z;
         _visibleNow.push(lab);
       }
@@ -65,7 +70,7 @@ export function renderLabels(camera) {
   // 深度排序 → zIndex(近的盖住远的);只在变化时写
   _visibleNow.sort((a, b) => a._dist - b._dist);
   for (let i = 0; i < _visibleNow.length; i++) {
-    const z = String(_visibleNow.length - i);
+    const z = _visibleNow.length - i;
     const lab = _visibleNow[i];
     if (z !== lab._z) { lab._z = z; lab.element.style.zIndex = z; }
   }

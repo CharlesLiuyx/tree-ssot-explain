@@ -7,7 +7,7 @@
 #entropy-zone{font-size:12.5px;font-weight:700}
 #meter .bar{height:9px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;position:relative}
 #meter .bar i{position:absolute;top:-2px;bottom:-2px;width:1px;background:rgba(255,255,255,.25)}
-#entropy-fill{height:100%;width:0%;border-radius:99px;transition:background .5s}
+#entropy-fill{height:100%;transform-origin:left;transform:scaleX(0);border-radius:99px;transition:background .5s}
 #meter .zones{display:flex;justify-content:space-between;margin-top:5px;font-size:10.5px;color:var(--sub)}
 .z-ok{color:var(--green)} .z-mid{color:var(--amber)} .z-bad{color:var(--red)}
 

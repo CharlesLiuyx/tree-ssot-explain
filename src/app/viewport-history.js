@@ -9,7 +9,7 @@ import { nodesById, allNodes, nodeWorld } from '../core/registry.js';
 import { easeOut } from '../core/tween.js';
 import { raySphereT } from '../core/three-utils.js';
 import { renderer, camera, controls, flyCamera } from '../scene/context.js';
-import { platformGroup, platNodes, platWorld } from '../scene/platform.js';
+import { platformGroup, platNodes } from '../scene/platform.js';
 import { initVpPanel, renderVpPanel } from '../ui/viewport-panel.js';
 import { initVpMap, renderVpMap, setVpMapOpen } from '../ui/viewport-map.js';
 import { L } from '../i18n/index.js';
@@ -46,7 +46,8 @@ function vpNavigate(node) {                     // 跳到历史树中已存在�
   vpSnapshot();
   vpCurrent = node;
   node.at = performance.now();
-  flyCamera(node.pos.clone(), node.target.clone(), FAST_DUR, easeOut);
+  // 快照已是适应过视口的真实机位,窄屏返回时不能再次推远。
+  flyCamera(node.pos, node.target, FAST_DUR, easeOut, { fit: false });
   render();
 }
 export function vpBack() { if (vpCurrent && vpCurrent.parent) vpNavigate(vpCurrent.parent); }
@@ -78,20 +79,17 @@ function vpClear() {
   vpSeq = 1; vpGCCount = 0;        // 根保持 #1,下一次 Zoom in 从 #2 重新编号
   vpCurrent = vpRoot;
   vpRoot.at = performance.now();
-  flyCamera(vpRoot.pos.clone(), vpRoot.target.clone(), FAST_DUR, easeOut);
+  flyCamera(vpRoot.pos, vpRoot.target, FAST_DUR, easeOut, { fit: false });
   render();
   if (vpMapOn) renderVpMap(vm());
 }
 
 const _wp = new THREE.Vector3();
-function nodeWorldPos(node, out) {
-  return node.platform ? platWorld(node.mesh, out) : nodeWorld(node, out);
-}
 
 function zoomToNode(node) {
   if (!node) return;
   if (vpCurrent && vpCurrent.meta && vpCurrent.meta.node === node) return; // 已聚焦该节点
-  const wp = nodeWorldPos(node, new THREE.Vector3());
+  const wp = nodeWorld(node, new THREE.Vector3());
   const dist = 12 + node.radius * 7;             // 框住节点 + 它的直接邻域(子节点 / 交织 / 引力)
   let dir = camera.position.clone().sub(controls.target);
   if (dir.lengthSq() < 1e-4) dir.set(0, .5, 1);
@@ -102,7 +100,7 @@ function zoomToNode(node) {
   const child = makeVP(pos, wp, node.name, { kind: 'node', gid: node.gid, node });
   child.parent = vpCurrent; vpCurrent.children.push(child); vpCurrent = child;
   vpGC();                                      // 树长大了:超限则回收最久未访问的旁支
-  flyCamera(pos.clone(), wp.clone(), FAST_DUR, easeOut);
+  flyCamera(pos, wp, FAST_DUR, easeOut);
   render();
 }
 
@@ -119,7 +117,7 @@ function pickNodeAt(cx, cy) {
   };
   for (const n of allNodes) if (n.opacity > .5) { nodeWorld(n, _wp); test(n, n.radius); }
   if (platformGroup.visible)
-    for (const m of Object.values(platNodes)) { platWorld(m, _wp); test(m.userData.node, m.userData.node.radius); }
+    for (const n of Object.values(platNodes)) { nodeWorld(n, _wp); test(n, n.radius * platformGroup.scale.x); }
   return best;
 }
 
@@ -148,8 +146,12 @@ export function initViewportHistory(opts) {
   // 区分「点击」与「拖拽旋转」:位移 < 6px 且 < 500ms 才算点击
   let dnX = 0, dnY = 0, dnT = 0, dnOK = false;
   renderer.domElement.addEventListener('pointerdown', e => {
-    if (e.button !== 0) { dnOK = false; return; }
+    if (e.button !== 0 || !e.isPrimary) { dnOK = false; return; }
     dnX = e.clientX; dnY = e.clientY; dnT = performance.now(); dnOK = true;
+  });
+  renderer.domElement.addEventListener('pointercancel', () => { dnOK = false; });
+  renderer.domElement.addEventListener('pointermove', e => {
+    if (dnOK && Math.hypot(e.clientX - dnX, e.clientY - dnY) > 6) dnOK = false;
   });
   renderer.domElement.addEventListener('pointerup', e => {
     if (e.button !== 0 || !dnOK) return; dnOK = false;

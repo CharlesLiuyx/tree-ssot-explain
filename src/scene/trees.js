@@ -1,18 +1,16 @@
 // 建树系统:按 TREE_DEFS 生成十六棵树。节点是纯记录(渲染走 scene/pools 实例化池),
-// 静态枝干烘焙为每树一个合并网格,受引力牵动的枝保留独立圆柱逐帧形变。
+// 所有枝干共用一个圆柱实例池。树平移或引力形变时才更新矩阵。
 // 树形由确定性 rng 决定——调用顺序即形状,勿调整初始化次序。
 
 import * as THREE from 'three';
 import { GOLD, lvlOf } from '../config.js';
 import { TREE_DEFS } from '../data/trees.js';
-import { nodesById, trees, allNodes, treeById, pulses, labelEls } from '../core/registry.js';
-import { V3, rng, makeCylinder, setCylinder, bakeCylinders, statik } from '../core/three-utils.js';
-import { addNodeSlot, addRimSlot, addShellSlot, addDotSlot, addRingSlot } from './pools.js';
+import { nodesById, trees, allNodes, treeById, pulses, labelEls, nodeWorld } from '../core/registry.js';
+import { V3, rng, makeInstances, setCylinder } from '../core/three-utils.js';
+import { addRimSlot, addShellSlot, addRingSlot } from './pools.js';
 import { L } from '../i18n/index.js';
 import { Label } from './labels.js';
 import { scene } from './context.js';
-
-export const flexEdges = []; // 受引力牵动的枝干 {tree,e}(gravity 系统逐帧 setCylinder)
 
 function addNode(tree, gid, name, level, pos, hasChildren) {
   const size = lvlOf(tree.def.kind, level).s;
@@ -21,8 +19,7 @@ function addNode(tree, gid, name, level, pos, hasChildren) {
     pos: pos.clone(), anchor: pos.clone(), radius: size, hasChildren,
     base: color, color, opacity: 1, emissiveK: .38,
     tangles: [], haloSlots: [], gravity: null, ghost: null,
-    idx: -1, rimIdx: -1, shellIdx: -1, rimOn: false, shellOn: false, mat: null };
-  addNodeSlot(node);
+    pool: null, idx: -1, rimIdx: -1, shellIdx: -1, rimOn: false, shellOn: false };
   if (level === 0) {
     addRimSlot(node); // 根:金色线框描边(自旋)
   } else if (!hasChildren) {
@@ -43,7 +40,7 @@ function buildNodeRec(tree, def, level, angle, parent) {
     pos = V3(Math.cos(angle) * r, y, Math.sin(angle) * r);
   }
   const node = addNode(tree, tree.def.id + '.' + def.id, def.n, level, pos, !!(def.c && def.c.length));
-  if (parent) tree.edges.push({ na: parent, nb: node, mesh: null });
+  if (parent) tree.edges.push({ na: parent, nb: node });
   (def.c || []).forEach((cd, i) => {
     let a2;
     if (level === 0) a2 = -Math.PI / 2 + i * (Math.PI * 2 / def.c.length) + .42;
@@ -63,13 +60,12 @@ export function buildTrees() {
     const group = new THREE.Group();
     group.position.set(...def.pos);
     scene.add(group);
-    const edgeMat = new THREE.MeshBasicMaterial({ color: def.color, transparent: true, opacity: .4 });
-    const tree = { def, idx, group, nodes: [], edges: [], edgeMat };
+    const tree = { def, idx, group, nodes: [], edges: [], edgeOpacity: .4 };
     trees.push(tree); treeById[def.id] = tree;
     buildNodeRec(tree, { id: 'root', n: def.rootName, c: def.l1 }, 0, 0, null);
 
-    // SDD 脉冲点(沿树边流动,发光点池里的一个槽位)
-    tree.edges.forEach(e => pulses.push({ slot: addDotSlot(.14), e, phase: rng() }));
+    // SDD 脉冲点沿树边流动
+    tree.edges.forEach(e => pulses.push({ e, phase: rng() }));
     // SDD 根环(实例化池)
     addRingSlot(group, lvlOf(def.kind, 0).y);
 
@@ -82,26 +78,38 @@ export function buildTrees() {
   });
 }
 
-// 枝干:两端都不受引力牵动的静态枝,整棵树烘焙成一个合并网格(上百条 draw call → 1 条);
-// 受引力的枝保留独立圆柱、由 gravity 系统逐帧 setCylinder。
-// 必须在引力登记(scene/gravity.js)之后调用——依赖 node.gravity 判定动/静。
+// 树色和透明度按实例传入,单树聚焦时仍可单独淡化另外十五棵树。
+let branches, colors;
+const cylinder = new THREE.Object3D(), a = new THREE.Vector3(), b = new THREE.Vector3();
+
 export function buildBranches() {
+  const count = trees.reduce((n, tr) => n + tr.edges.length, 0);
+  const geo = new THREE.CylinderGeometry(.055, .055, 1, 6, 1, true);
+  colors = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  geo.setAttribute('color', colors);
+  branches = makeInstances(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true }), count);
+  let i = 0;
   for (const tr of trees) {
-    const statics = [];
-    for (const e of tr.edges) {
-      if (e.na.gravity || e.nb.gravity) {
-        e.mesh = makeCylinder(.055, tr.edgeMat);
-        setCylinder(e.mesh, e.na.pos, e.nb.pos);
-        tr.group.add(e.mesh);
-        flexEdges.push({ tree: tr, e });
-      } else {
-        statics.push({ a: e.na.anchor, b: e.nb.anchor });
-      }
-    }
-    if (!statics.length) continue;
-    const { geo } = bakeCylinders(statics, .055);
-    const merged = new THREE.Mesh(geo, tr.edgeMat);
-    merged.frustumCulled = false;
-    tr.group.add(statik(merged));
+    const color = new THREE.Color(tr.def.color);
+    tr.edgeStart = i;
+    for (let j = 0; j < tr.edges.length; j++) colors.setXYZW(i++, color.r, color.g, color.b, tr.edgeOpacity);
   }
+  syncBranches();
+  scene.add(branches);
+}
+
+export function setBranchOpacity(tree, opacity) {
+  if (tree.edgeOpacity === opacity) return;
+  tree.edgeOpacity = opacity;
+  for (let i = 0; i < tree.edges.length; i++) colors.setW(tree.edgeStart + i, opacity);
+  colors.needsUpdate = true;
+}
+
+export function syncBranches() {
+  let i = 0;
+  for (const tr of trees) for (const edge of tr.edges) {
+    setCylinder(cylinder, nodeWorld(edge.na, a), nodeWorld(edge.nb, b));
+    branches.setMatrixAt(i++, cylinder.matrix);
+  }
+  branches.instanceMatrix.needsUpdate = true;
 }

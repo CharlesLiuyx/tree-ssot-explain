@@ -26,14 +26,14 @@ import { initDirector, setStage, syncRotate } from './app/director.js';
 import { initViewportHistory } from './app/viewport-history.js';
 import { initHover } from './app/hover.js';
 import { initKeymap } from './app/keymap.js';
-import { startLoop } from './app/loop.js';
+import { startLoop, scheduleFrame } from './app/loop.js';
 import { annotateTerms } from './ui/terms.js';
 import { legendEl } from './ui/legend.js';
 import { meterEl } from './ui/entropy-meter.js';
 import { STAGES } from './story/stages.js';
 import { consumeResumeStage } from './i18n/index.js';
 
-/* 1. 场景:建树 → 登记交织(长光环) → 登记引力 → 枝干烘焙(依赖引力标记) → 幽灵根 → 平台树
+/* 1. 场景:建树 → 登记交织(长光环) → 登记引力 → 枝干实例化 → 幽灵根 → 平台树
       → 实例化池构建(节点/描边/护壳/光环/发光点)与纠缠管道池预分配 */
 buildTrees();
 registerTangles();
@@ -47,7 +47,7 @@ buildTanglePool();
 /* 2. 行为装配:导演接管 UI 回调,视口历史接管点击导航,悬停与快捷键上线 */
 initDirector();
 initViewportHistory({ afterRender: syncRotate }); // 聚焦节点时暂停总览自转,回到根再恢复
-initHover();
+initHover(scheduleFrame);
 initKeymap();
 
 /* 3. 启动:预编译全部着色器(把编译毛刺挡在首帧之前),再进主循环。

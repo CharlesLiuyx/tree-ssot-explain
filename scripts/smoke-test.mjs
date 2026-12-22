@@ -12,7 +12,8 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, rm, rmdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
-import puppeteer from 'puppeteer-core';
+import { openBrowser } from './browser.mjs';
+import { checkViewer, checkCases, checkGrowth } from './check-viewer.mjs';
 import { zh } from '../src/i18n/locales/zh/index.js';
 import { en } from '../src/i18n/locales/en/index.js';
 
@@ -27,20 +28,6 @@ const SHOT_DIR = join(ARTIFACT_ROOT, MODE);
 const BOOT_TIMEOUT = 30_000;   // 引擎启动上限(本地加载,通常 <2s)
 const STAGE_TIMEOUT = 10_000;  // 单步切换上限(相机飞行 150ms,余量给慢机器)
 const SETTLE_MS = 450;         // 切步后的动效沉降时间,再截图
-
-/* ---------- 定位系统 Chrome(不下载浏览器,puppeteer-core 只当遥控器) ---------- */
-function findChrome() {
-  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const candidates = [
-    '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/local/bin/google-chrome',
-    '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ];
-  const hit = candidates.find(existsSync);
-  if (!hit) throw new Error('未找到 Chrome/Chromium —— 请安装,或用环境变量 CHROME_PATH 指定可执行文件路径');
-  return hit;
-}
 
 /* ---------- 内置静态服务器(源码版专用;零依赖,只认本仓库会出现的文件类型) ---------- */
 const MIME = {
@@ -90,17 +77,7 @@ url += `?lang=${LANG}`; // 语言经 URL 参数注入(与 index.html 内联解�
 console.log(`冒烟测试[${MODE}] → ${url}`);
 
 await mkdir(SHOT_DIR, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: findChrome(),
-  headless: true,
-  args: [
-    '--no-sandbox',                 // 容器 / root 环境下无沙箱可用;只加载本地可信页面
-    '--disable-dev-shm-usage',      // CI 的 /dev/shm 常太小,避免渲染进程崩溃
-    '--enable-unsafe-swiftshader',  // 无 GPU 时允许软件 WebGL(Chrome 128+ 需显式开启)
-    '--hide-scrollbars',
-  ],
-  defaultViewport: { width: 1440, height: 900 },
-});
+const browser = await openBrowser();
 
 try {
   const page = await browser.newPage();
@@ -122,7 +99,7 @@ try {
   note(`✓ 引擎启动(${elapsed()})`);
 
   // 2. 叙事回归:→ 走完全部步骤,每步等导航点亮起 + 校验步骤名,沉降后截图
-  const dotName = i => page.$eval(`#dots .dot:nth-child(${i + 1})`, el => el.textContent);
+  const dotName = i => page.evaluate(j => document.querySelectorAll('#dots .dot')[j].textContent, i);
   for (let i = 0; i < DOT_NAMES.length; i++) {
     if (i > 0) await page.keyboard.press('ArrowRight');
     await page.waitForFunction(
@@ -133,6 +110,18 @@ try {
     await new Promise(ok => setTimeout(ok, SETTLE_MS));
     await page.screenshot({ path: join(SHOT_DIR, `stage-${i}.png`) });
     note(`✓ STEP ${i} ${DOT_NAMES[i]}`);
+    if (i === 0) {
+      await checkViewer(page);
+      note('✓ 空闲休眠、面板移动、点击节点聚焦、Esc 恢复视角和清晰度');
+    }
+    if (i === 3) {
+      await checkCases(page);
+      note('✓ 案例播放、暂停、拖动接管与全展示');
+    }
+    if (i === 9) {
+      await checkGrowth(page);
+      note('✓ 树之树生长、切换短路径、滑杆焦点与自动休眠');
+    }
   }
 
   // 3. 反向切步也走一次(← 与 → 共用调度但方向分支不同)

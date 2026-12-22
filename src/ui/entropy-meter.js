@@ -1,5 +1,5 @@
 // 语义熵仪表组件:右上角实时仪表。熵 = f(阶段, 已揭示交织数, 策略开关)。
-// updateEntropy() 重算目标值(状态变化时调),paintEntropy(dt) 平滑逼近并绘制(主循环每帧调,收敛后零 DOM 写)。
+// 只有目标改变才启动独立的 DOM 动画。数值收敛后停止,不维持 WebGL 重绘。
 
 import { mount, $ } from './dom.js';
 import { L } from '../i18n/index.js';
@@ -17,7 +17,8 @@ export const meterEl = mount(`
 </div>`);
 
 let entropyTarget = 0, entropyShown = -1, lastZone = '';
-let elFill = null, elZone = null, elVal = null;
+const elFill = $('entropy-fill'), elZone = $('entropy-zone'), elVal = $('entropy-val');
+let frameId = null, lastTime = 0, lastPercent = -1;
 
 function calcEntropy() {
   const s = state.stage;
@@ -33,14 +34,33 @@ function calcEntropy() {
   return e;
 }
 
-export function updateEntropy() { entropyTarget = calcEntropy(); }
+export function updateEntropy() {
+  entropyTarget = calcEntropy();
+  if (entropyShown < 0) {
+    entropyShown = entropyTarget;
+    paintEntropy();
+  } else if (frameId === null && entropyShown !== entropyTarget && state.stage !== 9) {
+    lastTime = performance.now();
+    frameId = requestAnimationFrame(stepEntropy);
+  }
+}
 
-export function paintEntropy(dt) {
-  if (Math.abs(entropyTarget - ((entropyShown < 0) ? 0 : entropyShown)) < .15 && entropyShown >= 0) return;
-  entropyShown = (entropyShown < 0) ? entropyTarget : entropyShown + (entropyTarget - entropyShown) * expK(dt, 3.7);
-  if (!elFill) { elFill = $('entropy-fill'); elZone = $('entropy-zone'); elVal = $('entropy-val'); }
-  elVal.textContent = Math.round(entropyShown) + '%';
-  elFill.style.width = Math.max(2, entropyShown) + '%';
+function stepEntropy(timestamp) {
+  const dt = Math.max(0, timestamp - lastTime) / 1000;
+  lastTime = timestamp;
+  entropyShown += (entropyTarget - entropyShown) * expK(dt, 3.7);
+  if (Math.abs(entropyTarget - entropyShown) < .15) entropyShown = entropyTarget;
+  paintEntropy();
+  frameId = entropyShown === entropyTarget ? null : requestAnimationFrame(stepEntropy);
+}
+
+function paintEntropy() {
+  const percent = Math.round(entropyShown);
+  if (percent !== lastPercent) {
+    elVal.textContent = percent + '%';
+    lastPercent = percent;
+  }
+  elFill.style.transform = 'scaleX(' + Math.max(.02, entropyShown / 100) + ')';
   const zone = entropyShown < 30 ? 'ok' : entropyShown < 65 ? 'mid' : 'bad';
   if (zone !== lastZone) { // 区间文案/配色只在跨区时写
     lastZone = zone;
@@ -51,4 +71,10 @@ export function paintEntropy(dt) {
 }
 
 /* 树之树(STEP 9)看的是生长顺序,不看熵——整表隐藏 */
-export function setMeterVisible(v) { meterEl.style.display = v ? 'block' : 'none'; }
+export function setMeterVisible(v) {
+  meterEl.style.display = v ? 'block' : 'none';
+  if (!v && frameId !== null) {
+    cancelAnimationFrame(frameId);
+    frameId = null;
+  }
+}

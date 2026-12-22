@@ -1,4 +1,6 @@
 /* 3D 场景内的 CSS2D 标签:树标签 / 平台树 / AI 球 / 幽灵根 / 引力对名牌 / 树之树元节点 */
+/* 移动时合成已绘好的文字与阴影。屏幕外的标签由 renderLabels 隐藏。 */
+.tlabel,.ailabel,.glabel,.gravlabel,.mlabel{will-change:transform}
 .tlabel{pointer-events:none;text-align:center;color:var(--txt);text-shadow:0 2px 8px rgba(0,0,0,.9);transition:opacity .18s}
 .tlabel b{display:block;font-size:14px;letter-spacing:.05em}
 .tlabel .ssot{display:block;font-size:10.5px;color:var(--gold);letter-spacing:.12em}

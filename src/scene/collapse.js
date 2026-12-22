@@ -1,16 +1,20 @@
-// 崩塌系统(STEP 6):AI 球盯住焦点节点,7 条上下文光束里预算只够 2 条实线——
-// 红色虚线在挣扎地闪烁,即「装不进上下文的含义」。
+// 崩塌系统(STEP 6):七条上下文光束只够两条实线。首次进入时创建,再次进入复用。
+// 直接从分层视图跳来时,镜头瞄准归位终点,光束跟随移动中的节点。
 
 import * as THREE from 'three';
 import { GOLD, RED, FOCUS_ID } from '../config.js';
-import { nodesById, spinners, nodeWorld } from '../core/registry.js';
-import { V3, disposeGroup } from '../core/three-utils.js';
+import { nodesById, trees, nodeWorld } from '../core/registry.js';
+import { V3, makeSegments, setSegment, syncSegments } from '../core/three-utils.js';
 import { Label } from './labels.js';
 import { scene, camera } from './context.js';
 import { L } from '../i18n/index.js';
 
-const aiGroup = new THREE.Group(); aiGroup.visible = false; scene.add(aiGroup);
-let orb = null, beams = [], focusRing = null;
+const aiGroup = new THREE.Group();
+aiGroup.visible = false;
+scene.add(aiGroup);
+let orb, shell, focusRing, solidBeams, dashedBeams;
+const beams = [];
+const axis = V3(.3, 1, .2).normalize(), endpoint = new THREE.Vector3();
 
 // 必须同时保持的上下文:原义(根) + 6 个交织伙伴;预算只够 2 条实线
 const BEAM_TARGETS = [
@@ -19,65 +23,67 @@ const BEAM_TARGETS = [
   { id: 'compat.dualread', solid: false }, { id: 'priv.forget', solid: false }, { id: 'tenant.dataisol', solid: false },
 ];
 
-export function buildCollapse() {
-  clearCollapse();
-  const fp = nodeWorld(nodesById.get(FOCUS_ID), new THREE.Vector3());
-  const orbPos = fp.clone().add(V3(-4, 11, 6));
+function initCollapse() {
   orb = new THREE.Group();
-  const shellM = new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 1),
+  shell = new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 1),
     new THREE.MeshBasicMaterial({ color: 0xcfe0ff, wireframe: true, transparent: true, opacity: .8 }));
   const core = new THREE.Mesh(new THREE.IcosahedronGeometry(.85, 0),
     new THREE.MeshStandardMaterial({ color: 0x9fb6ff, emissive: 0x9fb6ff, emissiveIntensity: .6, transparent: true }));
-  orb.add(shellM); orb.add(core); orb.position.copy(orbPos);
-  spinners.push({ obj: shellM, axis: V3(.3, 1, .2).normalize(), speed: .6 });
   const el = document.createElement('div');
   el.className = 'ailabel'; el.innerHTML = L.ui.scene.aiLabel;
-  const lab = new Label(el); lab.position.set(0, 2.6, 0); orb.add(lab);
+  const lab = new Label(el); lab.position.set(0, 2.6, 0);
+  orb.add(shell, core, lab);
   aiGroup.add(orb);
 
-  beams = BEAM_TARGETS.map((tg, i) => {
-    const p = nodeWorld(nodesById.get(tg.id), new THREE.Vector3());
-    const geo = new THREE.BufferGeometry().setFromPoints([orbPos, p]);
-    let line;
-    if (tg.solid) {
-      line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: GOLD, transparent: true, opacity: .85, depthWrite: false }));
-    } else {
-      line = new THREE.Line(geo, new THREE.LineDashedMaterial({ color: RED, transparent: true, opacity: .5, dashSize: .9, gapSize: .7, depthWrite: false }));
-      line.computeLineDistances();
-    }
-    line.userData.flicker = !tg.solid; line.userData.ph = i * 1.3;
-    line.renderOrder = 2;
-    aiGroup.add(line);
-    return line;
-  });
-  const mainGeo = new THREE.BufferGeometry().setFromPoints([orbPos, fp]);
-  const main = new THREE.Line(mainGeo, new THREE.LineBasicMaterial({ color: 0xcfe0ff, transparent: true, opacity: .9, depthWrite: false }));
-  main.renderOrder = 2;
-  aiGroup.add(main);
-
+  const solidCount = BEAM_TARGETS.filter(b => b.solid).length;
+  const style = { vertexColors: true, transparent: true, depthWrite: false };
+  solidBeams = makeSegments(solidCount + 1, new THREE.LineBasicMaterial(style));
+  dashedBeams = makeSegments(BEAM_TARGETS.length - solidCount,
+    new THREE.LineDashedMaterial({ ...style, dashSize: .9, gapSize: .7 }));
+  aiGroup.add(solidBeams, dashedBeams);
+  let si = 0, di = 0;
+  for (const { id, solid } of [...BEAM_TARGETS, { id: FOCUS_ID, solid: true }]) {
+    const line = solid ? solidBeams : dashedBeams, index = solid ? si++ : di++;
+    const { r, g, b } = new THREE.Color(id === FOCUS_ID ? 0xcfe0ff : solid ? GOLD : RED);
+    const opacity = id === FOCUS_ID ? .9 : .85;
+    line.geometry.attributes.color.setXYZW(index * 2, r, g, b, opacity);
+    line.geometry.attributes.color.setXYZW(index * 2 + 1, r, g, b, opacity);
+    beams.push({ line, index, target: nodesById.get(id), solid });
+  }
   focusRing = new THREE.Mesh(new THREE.TorusGeometry(1.5, .07, 8, 48),
     new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: .9, blending: THREE.AdditiveBlending, depthWrite: false }));
-  focusRing.position.copy(fp);
   focusRing.renderOrder = 4;
   aiGroup.add(focusRing);
+}
+
+export function buildCollapse() {
+  if (!orb) initCollapse();
   aiGroup.visible = true;
+  const focus = nodesById.get(FOCUS_ID);
+  return V3(...trees[focus.tree].def.pos).add(focus.anchor);
 }
 
-export function clearCollapse() {
-  for (const s of [...spinners]) if (orb && s.obj.parent === orb) spinners.splice(spinners.indexOf(s), 1);
-  disposeGroup(aiGroup);
-  aiGroup.visible = false; orb = null; beams = []; focusRing = null;
-}
+export function clearCollapse() { aiGroup.visible = false; }
 
-/* 每帧:虚线光束闪烁、焦点环呼吸并朝向相机、AI 球浮动(fk = 帧率归一系数) */
-export function updateCollapse(t, fk) {
+export function updateCollapse(t) {
   if (!aiGroup.visible) return;
-  for (const b of beams) if (b.userData.flicker)
-    b.material.opacity = .2 + .4 * Math.abs(Math.sin(t * 4 + b.userData.ph));
-  if (focusRing) {
-    const s = 1 + .25 * Math.sin(t * 3);
-    focusRing.scale.setScalar(s);
-    focusRing.lookAt(camera.position);
+  nodeWorld(nodesById.get(FOCUS_ID), focusRing.position);
+  focusRing.scale.setScalar(1 + .25 * Math.sin(t * 3));
+  focusRing.lookAt(camera.position);
+  const { x, y, z } = focusRing.position;
+  orb.position.set(x - 4, y + 11 + .3 * Math.sin(t * 1.2), z + 6);
+  shell.quaternion.setFromAxisAngle(axis, t * .576);
+  const { color } = dashedBeams.geometry.attributes;
+  for (let i = 0; i < beams.length; i++) {
+    const { line, index, target, solid } = beams[i];
+    setSegment(line, index, orb.position, nodeWorld(target, endpoint));
+    if (!solid) {
+      const alpha = .2 + .4 * Math.abs(Math.sin(t * 4 + i * 1.3));
+      color.setW(index * 2, alpha);
+      color.setW(index * 2 + 1, alpha);
+    }
   }
-  if (orb) orb.position.y += Math.sin(t * 1.2) * .006 * fk;
+  color.needsUpdate = true;
+  syncSegments(dashedBeams);
+  syncSegments(solidBeams);
 }
