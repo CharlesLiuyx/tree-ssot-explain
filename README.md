@@ -45,8 +45,8 @@
 
 | 文件 | 打开方式 | 说明 |
 |---|---|---|
-| `index.html` | 本地服务器 | 源码版（仅本地开发用），依赖走 `vendor/`（浏览器会拦截 file:// 下的 ES Module，需 http）；81 个模块请求 + 未压缩的 three.js，不用于上线 |
-| `index-embedded.html` | **直接双击** | 单文件，three.js 全部内联、整体 minify，零外部请求，适合分发/归档，**线上站点的首页就是它**（1 个请求，gzip 后约 330KB）。**构建产物，不入库**：本地 `pnpm run build` 生成，或直接从[线上站点](https://charlesliuyx.github.io/tree-ssot-explain/index-embedded.html)下载 |
+| `index.html` | 本地服务器 | 源码版供本地开发，浏览器通过 HTTP 加载原生 ES 模块和 `vendor/` 中的 three.js |
+| `index-embedded.html` | **直接双击** | 单文件，three.js 全部内联、整体 minify，零外部请求，适合分发/归档，**线上站点的首页就是它**（1 个请求，gzip 后约 300 KB）。**构建产物，不入库**：本地 `pnpm run build` 生成，或直接从[线上站点](https://charlesliuyx.github.io/tree-ssot-explain/index-embedded.html)下载 |
 
 ```bash
 # 源码版（零构建，原生 ES Module + importmap）：
@@ -82,14 +82,28 @@ pnpm run build  # 即 node scripts/build-embedded.mjs，产出 index-embedded.ht
 
 | 命令 | 耗时 | 覆盖范围 |
 |---|---|---|
-| `pnpm run check` | ~0.3s | 静态校验：语法错误、import 路径写错、样式链接失效（esbuild 解析全图，不写产物）+ 叙事一致性（文案计数与数据推导值对齐，zh / en 语言包键集合与数据双向一致） |
-| `pnpm run smoke` | ~30s | 冒烟测试：无头 Chrome 真实加载源码版（中文）→ 等引擎启动 → ←/→ 走完 10 步叙事，收集一切 console 错误/未捕获异常/加载失败；逐步截图只在失败时保留到 `test-artifacts/`，通过后自动清理 |
-| `pnpm run smoke:en` | ~30s | 同上，但走英文语言包（`?lang=en`） |
-| `pnpm run smoke:embedded` | ~30s | 同 smoke，但测单文件版且走 `file://`（与用户「双击打开」同路径；需先 build） |
-| `pnpm run verify` | ~2min | 全量：check → smoke → smoke:en → build → smoke:embedded，等价于 CI 的部署门禁 |
+| `pnpm run check` | ~1s | 校验语法、导入、样式链接、叙事计数和中英文键集合，用模拟时间戳检查 60–240 Hz 下的帧调度、降档与恢复 |
+| `pnpm run smoke` | ~30s | Chrome 加载中文源码版，检查 10 步叙事、反向切步、空闲休眠、面板移动、点击聚焦与返回、案例播放与拖动、树之树生长与路径切换。出错时将截图保留在 `test-artifacts/` |
+| `pnpm run smoke:en` | ~30s | 在英文源码版重复上述检查 |
+| `pnpm run smoke:embedded` | ~30s | 先运行 `pnpm run build`，再通过 `file://` 检查单文件版 |
+| `pnpm run verify` | ~2min | 依次运行 check、中文冒烟、英文冒烟、构建和单文件冒烟，与 CI 的部署门禁相同 |
+| `pnpm run perf` | 随设备变化 | 默认重新构建单文件，测量总览静止、面板移动、自转、拖动及恢复后的画质 |
 
-冒烟测试不下载浏览器，直接复用系统 Chrome/Chromium；特殊安装路径用环境变量
-`CHROME_PATH` 指定。日常节奏：改一行跑 `check`，提交前跑 `verify`。
+冒烟测试和性能测量复用系统 Chrome 或 Chromium。安装位置特殊时可设置 `CHROME_PATH`。
+
+### 本地性能复测
+
+```bash
+pnpm run perf                                # 1440 × 900，设备像素比 2
+pnpm run perf --software                     # 1280 × 800，设备像素比 1，强制 SwiftShader
+pnpm run perf before.html index-embedded.html  # 依次加载两份已有的本地构建
+```
+
+对比版本时使用同一设备、同一模式，关闭其他高负载任务。脚本等待画面稳定后统计半秒内的动画回调和重绘，
+再模拟 30 次面板指针移动。自转预热 1 秒后采样 4 秒，随后用鼠标往返拖动。
+`frameGapP95ms` 是相邻绘制回调起点间隔的第 95 百分位，`callbackP95ms` 是实际提交绘制的
+JavaScript 回调耗时的第 95 百分位，均以毫秒计。后者只测主线程，GPU 可以异步工作。
+结合帧率、运动中的 `dprMedian` 与停止后的 `restoredDpr` 一起看。不同设备的结果会有差异，CI 通过模拟帧时间戳校验调度逻辑。
 
 ## 提交规范
 
@@ -106,8 +120,7 @@ GitHub Pages 公开访问地址：
 （静态校验 → 源码版冒烟 → 现场构建 `index-embedded.html` → 产物冒烟，任一失败即不部署；
 冒烟截图通过后清理、失败时上传为 artifact 供排查），再把静态站点发布到 GitHub Pages。
 线上发布的是 CI 现场构建的单文件版：`_site/index.html` 与 `_site/index-embedded.html` 都是同一份
-`index-embedded.html`（首页 1 个请求、minify + gzip ≈330KB；源码版要 81 个请求、1.3MB 未压缩 three.js，
-实测 4G 下首屏可交互从 1.7s 缩到 0.8s，因此只留本地开发用）。
+`index-embedded.html`。首页只需一次请求，压缩后约 300 KB。
 
 ## 代码结构
 
@@ -120,7 +133,11 @@ docs/                 规范与细则（渐进式披露：本 README 只留摘�
 scripts/
   build-embedded.mjs   esbuild 打包 src/main.js 并内联全部 CSS/JS 为单文件版；--check 只校验不产出
   check-narrative.mjs  叙事一致性门禁：文案计数对齐数据推导值，zh/en 语言包键集合双向对齐
-  smoke-test.mjs       冒烟测试：无头 Chrome 加载页面走完 10 步叙事，零错误才放行（--lang=en 测英文）
+  check-frame-pacing.mjs  模拟显示器的刷新节奏和持续过载
+  browser.mjs          供冒烟测试和性能测量共用的 Chrome 启动配置
+  check-viewer.mjs     空闲、点击聚焦与返回的交互检查
+  smoke-test.mjs       无头 Chrome 运行交互检查和 10 步叙事（--lang=en 测英文）
+  measure-viewer.mjs   测量已有构建或自动构建单文件后测量
   check-commit-msg.mjs Commit message 校验（.githooks/commit-msg 调用，规则见 docs/COMMIT_CONVENTION.md）
 styles/               CSS 按组件拆分（base / topbar / panel / hud / tooltip / labels / viewport）
 src/
@@ -130,8 +147,8 @@ src/
   data/               【纯结构】树定义 / 交织 / 引力对 / 幽灵根 / 平台服务 / 策略 / 演化路径
                       （启动时按当前语言从 i18n 水合文案，缺文案即报错）
   story/              【叙事结构】十步机位与文案装配 / 法则卡片图示与机位
-  core/               【基础设施】state+runtime（跨系统状态 SSOT）/ 补间 / three 工具 / 场景登记表
-  scene/              【3D 系统】context（渲染器/相机/帧率调度）/ pools（节点与装饰的实例化池）/
+  core/               【基础设施】state+runtime（跨系统状态 SSOT）/ frame-pacing / 补间 / three 工具 / 场景登记表
+  scene/              【3D 系统】context（渲染器与相机）/ detail（运动中的几何细节）/ pools（实例化池）/
                       labels（轻量 2D 标签）/ trees / tangles / gravity / ghosts / platform /
                       strategies-fx / collapse / meta-tree / appearance
   ui/                 【UI 组件】每个组件自带 DOM 模板与渲染：panel / dots / entropy-meter /
@@ -200,33 +217,23 @@ three.js r160（importmap → 本地 `vendor/`）+ OrbitControls + 自研轻量 
 `scripts/build-embedded.mjs` 用 esbuild（resolve 插件把 `three` 裸导入指到 `vendor/`）
 把全部 CSS/JS 内联为单文件 `index-embedded.html`。
 
-**渲染架构（为全程不卡顿而设计）**：
+### 渲染架构
 
-- **实例化池**（`scene/pools.js`）：241 个节点球 + 描边 / 护壳 / 光环 / 脉冲点 / 根环
-  各自合并为一个 InstancedMesh——整帧 draw call 从 ~700-1000 降到 ~60-160；
-  节点的颜色 / 自发光 / 透明度走 per-instance 属性（着色器补丁），静态枝干烘焙为每树一个合并网格。
-- **纠缠管道池**（`scene/tangles.js`）：59 条纠缠线的管状几何预分配在两个大缓冲里，
-  策略切换 / 树迁移时就地重写顶点 + drawRange（不再逐帧 new/dispose TubeGeometry），
-  迁移动画期间每帧重建成本从 ~10ms 级降到 ~0.3ms 级,且零 GC 压力。
-- **轻量标签**（`scene/labels.js`）：标签登记表直投屏幕坐标,替代 CSS2DRenderer
-  的每帧双次全场景递归遍历;transform / display / zIndex 带缓存,不变不写 DOM。
-- **解析拾取**：悬停与点击用「射线×球 / 射线×线段」解析求交,不再对数百个网格做三角形遍历。
-- **帧率调度**：空闲即停渲染(CPU 归零)、环境 60fps、交互放开到刷新率(封 120)；
-  机器跟不上时自适应降档(像素比 1.5→1.25→1.0,最后环境帧率退 30),只降不升——
-  CPU 侧看单帧实际耗时,GPU 侧看 rAF 节拍:片元受限(弱 GPU 的 Retina 全屏)在 CPU 耗时上看不见,
-  只会把 rAF 间隔拉长,于是以见过的最短间隔为显示器节拍基线,渲染期持续超过 1.6 倍即降档。
-  一切自动播放(自转/揭示/轮播/生长)必须点击才开始,故**页面默认态即零渲染**;
-  树之树长完自动停播休眠,鼠标停在 UI 面板上阅读/滚动也不唤醒 3D 渲染。
-- **交互期动态分辨率**:画布手势(拖拽/缩放)期间临时降到 dpr 1.2(Retina 片元省 ~36%),
-  松手 + 600ms 惯性尾巴后恢复满分辨率并立即补渲一帧;只认画布上的真实手势——
-  切步相机飞行、自动旋转、点面板按钮都保持满清晰度。与永久降档互补,可逆、按手势作用域。
-- **CSS 合成层**:面板不用 backdrop-filter(WebGL 画布上的毛玻璃每帧都要重新模糊),
-  STEP 6 危险光晕用固定 box-shadow × opacity 动画(纯合成器,零重绘)。
+- **按需渲染**。主循环把同一帧内的输入合并处理。没有手势、过渡或播放任务时停止申请动画帧。
+  指针划过面板或画布空白处时，场景保持静止。只有节点高亮发生变化才需要为悬停重绘。
+  切到后台或 WebGL 上下文丢失时暂停，恢复时补画。案例揭示、引力轮播和树之树生长按实际播放时间推进。
+- **帧率与清晰度**。相机交互和自转最高 120 FPS，环境动画最高 60 FPS。
+  `core/frame-pacing.js` 同时测量主线程耗时和浏览器帧间隔。持续过载时，运动中的像素比上限依次从
+  1.5 降到 1.25、1.0 和 0.85，远处的小球、光环和细管也会减少几何细分。最低档的环境动画上限为 30 FPS。
+  负载持续回落时逐档恢复。每次停下都会按原始几何精度和设备像素比（上限 1.5）绘制最后一帧。
+- **批量绘制**。241 个节点球按可见性和投影大小放入实例池，225 根枝干合为一次绘制。
+  光环、引力束、共域气泡、幽灵根和平台树按材质分批。移动时只更新需要跟随的矩阵和已点亮的粒子。
+  树之树七条路径复用球、枝干、垂线和标签，播放头支持中途调速。
+- **纠缠线与拾取**。59 条交织关系使用预分配的缓冲区，按端点和样式缓存曲线。
+  只有发生变化的区间才会上传，案例呼吸高亮只改当前管的透明度。
+  点击节点使用射线与球求交。悬停纠缠线先检查包围盒，再用完整采样折线判断，运动时的画质档位不影响拾取精度。
+- **界面更新**。标签直接投影到屏幕，缓存位置、显隐和深度顺序，浏览器合成文字和阴影。
+  语义熵仪表使用独立的 DOM 动画，接近目标值时停止。策略按钮和生长速度滑杆保留原有元素与焦点。
 
-引力形变通过每帧更新节点位置与单位圆柱枝干实现（静止时精确归位、零开销）；
-幽灵根的虚线 / 收编动画就地写预分配的线段缓冲；
-树之树把每棵树坍缩为元节点，按所选演化路径的拓扑序逐个点亮（枝先长、球后冒），
-虚线垂向森林中该树的真身，七条路径可随时切换重播，生长速度按倍速播放头累加（中途调速不跳变）；
-右上角「语义熵」仪表由叙事阶段、已揭示交织数与策略开关实时计算。
-所有转场与移动动效以「清爽、快速」为准：叙事切步相机飞行 150ms（`STAGE_DUR`），
-场内位移（分层排布 / 平台弹出 / 法则现场）450ms（`MOVE_DUR`），视口导航 120ms（`FAST_DUR`）。
+叙事切步镜头飞行 150 ms（`STAGE_DUR`），分层排布、平台弹出和法则现场的位移为 450 ms（`MOVE_DUR`），
+点选节点及返回的视口导航为 120 ms（`FAST_DUR`）。
