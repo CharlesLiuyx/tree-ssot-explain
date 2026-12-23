@@ -43,7 +43,6 @@ function serveStatic(rootDir) {
   const server = createServer(async (req, res) => {
     try {
       const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-      if (path === '/favicon.ico') { res.writeHead(204).end(); return; } // 仓库无 favicon,204 免得刷 404 噪音
       const file = join(rootDir, path === '/' ? 'index.html' : path);
       if (!resolve(file).startsWith(resolve(rootDir))) { res.writeHead(403).end(); return; }
       const body = await readFile(file);
@@ -83,8 +82,11 @@ try {
   const page = await browser.newPage();
   page.on('console', m => { if (m.type() === 'error') errors.push(`console.error: ${m.text()}`); });
   page.on('pageerror', e => errors.push(`未捕获异常: ${e.message}`));
+  page.on('request', r => {
+    if (EMBEDDED && /^https?:/.test(r.url())) errors.push(`单文件版发起网络请求: ${r.url()}`);
+  });
   page.on('requestfailed', r => {
-    if (!r.url().endsWith('/favicon.ico')) errors.push(`请求失败: ${r.url()} (${r.failure()?.errorText})`);
+    errors.push(`请求失败: ${r.url()} (${r.failure()?.errorText})`);
   });
 
   // 1. 启动:等 main.js 跑完最后一行(window.__booted = true)
